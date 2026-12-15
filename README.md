@@ -430,15 +430,83 @@ human-readable checks; do not script retry/backoff against it.
   the token is also passed via per-request `vars`, never templated into
   config.
 
+## Base image
+
+The image is built on **OpenResty 1.27.1.2, compiled from source with the
+nginx security fixes that OpenResty backported to nginx 1.27.1 after the
+1.27.1.2 release**, up to openresty/openresty commit
+[`290d8745`](https://github.com/openresty/openresty/commit/290d8745a6d05dc55ec571e9c4552fa0aeb18021)
+(nginx 1.31.10 / 1.31.11 advisories, 2026-12). OpenResty has not published a
+tarball or image with these fixes yet, and the official
+`openresty/openresty:1.27.1.2-alpine` image runs the unpatched nginx 1.27.1.
+
+- Built from official sources only: `openresty-1.27.1.2.tar.gz` from
+  openresty.org, OpenSSL 3.5.10 and PCRE2 10.49 from their GitHub releases,
+  `alpine:3.22.8` pinned by index digest; every download is checked against a
+  pinned SHA-256. The build follows openresty/docker-openresty's
+  `alpine/Dockerfile` (same configure options), in two stages so no compiler
+  ends up in the image.
+- Patches: the 44 nginx 1.27.1 security patches of openresty/openresty at
+  `290d8745` (CVE-2026-*, plus the `max_headers` limit upstream applies with
+  them), vendored byte-identical in [`openresty/patches/`](openresty/patches/)
+  and applied with `patch --fuzz=0` in upstream order. Non-security patches
+  added upstream since 1.27.1.2 are left out. The full list, with the reason
+  for every included and excluded patch, is in
+  [`openresty/README.md`](openresty/README.md).
+- Verify a running container:
+
+  ```bash
+  docker exec pricing-proxy openresty -v
+  # nginx version: openresty/1.27.1.2 (dfx-290d8745)
+  docker exec pricing-proxy cat /usr/local/openresty/PATCHES
+  ```
+
+  A plain `openresty/1.27.1.2` without `(dfx-290d8745)` is the unpatched
+  official build.
+
+**To-do:** switch back to the official `openresty/openresty` image, pinned by
+its index digest (`image@sha256:…`), once OpenResty publishes 1.31.11.1 or a
+fixed 1.27.1.x; then remove `openresty/` and the builder stage.
+
 ## Building from source
 
 The Docker image is the supported distribution; building locally is only
-needed for development on the proxy itself.
+needed for development on the proxy itself, or on a host that builds its
+own image from a commit of this repository.
 
 ```bash
 docker build -t pricing-proxy:dev .
 docker run -d -p 8080:8080 -e COINGECKO_API_KEY=$YOUR_KEY pricing-proxy:dev
 ```
+
+The build compiles OpenSSL, PCRE2 and OpenResty (aarch64, measured):
+
+| Build host | Time | Peak disk |
+|---|---|---|
+| 4 CPUs | about 4 min | about 3.6 GiB |
+| 1 CPU, 2 GiB memory | about 11 min | about 3.6 GiB |
+
+About 1 GiB of that stays after the build (image plus build cache).
+
+`make` uses all CPUs of the build; `--build-arg RESTY_J=<n>` limits it. The
+builder stage and its cache can be removed after the build
+(`docker builder prune`); the final image is about 63 MB, 1 MB more than
+the official `openresty/openresty:1.27.1.2-alpine` based image.
+
+Tests (all run in CI on every pull request):
+
+```bash
+bash openresty/verify-upstream.sh          # vendored patches = upstream, complete, in order
+bash test/image-checks.sh pricing-proxy:dev # openresty -v/-V/-t, PATCHES, price_pairs_test.lua
+bash test/smoke.sh pricing-proxy:dev        # every proxy.lua / monitor.lua path against a mock upstream
+```
+
+`test/smoke.sh` needs Docker, curl, jq and openssl. It starts
+`test/mock_upstream.py` (mock CoinGecko, GeckoTerminal and Telegram) on the
+proxy's Docker network under the real upstream host names, so the production
+configuration is tested unchanged. It takes about 90 s, because the stale
+path needs the 60 s fresh TTL to run out and the monitor's first timer probe
+fires 60 s after start.
 
 ## Files
 
@@ -450,7 +518,12 @@ docker run -d -p 8080:8080 -e COINGECKO_API_KEY=$YOUR_KEY pricing-proxy:dev
 | `price_pairs.lua` | Splits those two CoinGecko queries into one cacheable number per coin or address and currency |
 | `price_pairs_test.lua` | Plain Lua checks for that split. Not part of the image |
 | `monitor.lua` | Background quota monitor: timer → `/api/v3/key` probe → threshold check → Telegram alert |
-| `Dockerfile` | Bakes the configs and Lua files into the OpenResty base image |
+| `Dockerfile` | Builder stage: OpenResty 1.27.1.2 from source with the vendored nginx security patches (see [Base image](#base-image)). Runtime stage: Alpine with that build, plus the configs and Lua files |
+| `openresty/patches/` | Vendored upstream patches, their order (`series`) and `SHA256SUMS`; the build checks the sums |
+| `openresty/README.md` | Sources, checksums, and the reason for every included and excluded patch |
+| `openresty/verify-upstream.sh` | Checks the vendored patches against openresty/openresty at the pinned commit |
+| `test/image-checks.sh` | `openresty -v`/`-V`/`-t`, patch list in the image, `price_pairs_test.lua` with the image's LuaJIT |
+| `test/smoke.sh`, `test/mock_upstream.py` | Runtime test of every `proxy.lua` and `monitor.lua` path against a mock upstream |
 | `docker-compose.yaml` | Reference deployment using the published image |
 | `.env.example` | `COINGECKO_API_KEY` plus optional `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` for alerts |
 
