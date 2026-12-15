@@ -143,7 +143,7 @@ RUN set -eux \
     && while read -r p; do \
          case "$p" in ''|'#'*) continue ;; esac; \
          echo "applying $p"; \
-         patch -p1 --fuzz=0 --no-backup-if-mismatch < "/tmp/patches/$p"; \
+         patch -p1 --fuzz=0 --no-backup-if-mismatch < "/tmp/patches/$p" || exit 1; \
        done < /tmp/patches/series \
     && if find . -name '*.rej' -o -name '*.orig' | grep -q .; then echo 'leftover patch files' >&2; exit 1; fi \
     && cd /tmp/openresty-${RESTY_VERSION} \

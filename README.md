@@ -498,7 +498,7 @@ Tests (all run in CI on every pull request):
 ```bash
 bash openresty/verify-upstream.sh          # vendored patches = upstream, complete, in order
 bash test/image-checks.sh pricing-proxy:dev # openresty -v/-V/-t, PATCHES, price_pairs_test.lua
-bash test/smoke.sh pricing-proxy:dev        # every proxy.lua / monitor.lua path against a mock upstream
+bash test/smoke.sh pricing-proxy:dev        # every reachable proxy.lua / monitor.lua branch against a mock upstream
 ```
 
 `test/smoke.sh` needs Docker, curl, jq and openssl. It starts
@@ -506,7 +506,8 @@ bash test/smoke.sh pricing-proxy:dev        # every proxy.lua / monitor.lua path
 proxy's Docker network under the real upstream host names, so the production
 configuration is tested unchanged. It takes about 90 s, because the stale
 path needs the 60 s fresh TTL to run out and the monitor's first timer probe
-fires 60 s after start.
+fires 60 s after start. The few branches it cannot reach (for example the
+24 h re-alert) are listed with their reason at the top of the script.
 
 ## Files
 
@@ -523,7 +524,7 @@ fires 60 s after start.
 | `openresty/README.md` | Sources, checksums, and the reason for every included and excluded patch |
 | `openresty/verify-upstream.sh` | Checks the vendored patches against openresty/openresty at the pinned commit |
 | `test/image-checks.sh` | `openresty -v`/`-V`/`-t`, patch list in the image, `price_pairs_test.lua` with the image's LuaJIT |
-| `test/smoke.sh`, `test/mock_upstream.py` | Runtime test of every `proxy.lua` and `monitor.lua` path against a mock upstream |
+| `test/smoke.sh`, `test/mock_upstream.py` | Runtime test of every reachable `proxy.lua` and `monitor.lua` branch against a mock upstream (exceptions listed in the script) |
 | `docker-compose.yaml` | Reference deployment using the published image |
 | `.env.example` | `COINGECKO_API_KEY` plus optional `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` for alerts |
 

@@ -12,6 +12,8 @@ verify upstream certificates). Port 8000: plain HTTP control API for the test:
   GET  /__state          counters, recorded API keys and Telegram messages
   GET  /__mode?outage=X  X = off | 500 | timeout  (all CoinGecko/GeckoTerminal data paths)
   GET  /__mode?quota=P   used percentage the /api/v3/key probe reports
+  GET  /__mode?key=X     X = ok | 500 | missing | nonobject | zerocredit  (/api/v3/key answer)
+  GET  /__mode?tg=X      X = ok | fail  (fail: sendMessage answers HTTP 500, counted in telegram_failed)
 Standard library only.
 """
 
@@ -29,8 +31,9 @@ STATE = {
     "cg_keys": [],  # x-cg-pro-api-key values seen
     "gt_key_headers": 0,  # GeckoTerminal requests that carried an API key header
     "telegram": [],  # {"token", "body"}
+    "telegram_failed": 0,  # sendMessage calls answered with HTTP 500 (tg=fail)
 }
-MODE = {"outage": "off", "quota": 85.0}
+MODE = {"outage": "off", "quota": 85.0, "key": "ok", "tg": "ok"}
 
 PRICES = {"eur": 0.9, "usd": 1.0, "chf": 0.8, "btc": 0.00001}
 
@@ -72,6 +75,10 @@ class Handler(BaseHTTPRequestHandler):
                     MODE["outage"] = q["outage"]
                 if "quota" in q:
                     MODE["quota"] = float(q["quota"])
+                if "key" in q:
+                    MODE["key"] = q["key"]
+                if "tg" in q:
+                    MODE["tg"] = q["tg"]
                 return self.reply(200, MODE)
         return self.reply(404, {"error": "unknown control path"})
 
@@ -96,31 +103,49 @@ class Handler(BaseHTTPRequestHandler):
             STATE["cg_keys"].append(self.headers.get("x-cg-pro-api-key"))
         path = url.path
         if path == "/api/v3/key":
-            credit = 500000
+            key_mode = MODE["key"]
+            if key_mode == "500":
+                return self.reply(500, {"error": "mock key outage"})
+            if key_mode == "nonobject":
+                return self.reply(200, '"not an object"')
+            credit = 0 if key_mode == "zerocredit" else 500000
             used = int(credit * MODE["quota"] / 100)
-            return self.reply(200, {
+            body = {
                 "plan": "MockPlan",
                 "rate_limit_request_per_minute": 500,
                 "monthly_call_credit": credit,
                 "current_total_monthly_calls": used,
                 "current_remaining_monthly_calls": credit - used,
-            })
+            }
+            if key_mode == "missing":
+                del body["current_remaining_monthly_calls"]
+            return self.reply(200, body)
         if self.outage():
             return
         if path == "/api/v3/ping":
             return self.reply(200, {"gecko_says": "(V3) To the Moon!"})
         if path == "/api/v3/simple/price":
             ids, vs = split(q.get("ids")), split(q.get("vs_currencies"))
-            if "slowcoin" in ids or "slowpair" in ids:
+            if "slowcoin" in ids or "slowpair" in ids or "slowerr" in ids:
                 time.sleep(1.5)
+            if "slowest" in ids:
+                time.sleep(6)  # > the proxy's 5 s lock wait, < proxy_read_timeout 8 s
             if "errenvelope" in ids:
                 return self.reply(200, {"status": {"error_code": 429,
                                                    "error_message": "You've exceeded the Rate Limit."}})
-            if "toperror" in ids:
+            if "toperror" in ids or "slowerr" in ids:
                 return self.reply(200, {"error": "coin not found"})
             if "nonjson" in ids:
                 return self.reply(200, "<html>challenge</html>", "text/html")
+            if "scalarjson" in ids:
+                return self.reply(200, "42")
+            if "infcoin" in ids:
+                # JSON number outside the double range: decodes to inf.
+                return self.reply(200, '{"infcoin":{"%s":1e999}}' % (vs[0] if vs else "eur"))
             body = {c: {v: price(c, v) for v in vs} for c in ids if c != "unpriced"}
+            if "notether" in ids:
+                body.pop("tether", None)
+                body.pop("notether", None)
             return self.reply(200, body)
         if path.startswith("/api/v3/simple/token_price/"):
             addrs, vs = split(q.get("contract_addresses")), split(q.get("vs_currencies"))
@@ -150,6 +175,9 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             body = raw.decode(errors="replace")
         with LOCK:
+            if MODE["tg"] == "fail":
+                STATE["telegram_failed"] += 1
+                return self.reply(500, {"ok": False, "description": "mock Telegram failure"})
             STATE["telegram"].append({"token": token, "method": self.command, "path_ok": url.path.endswith("/sendMessage"), "body": body})
         return self.reply(200, {"ok": True, "result": {"message_id": len(STATE["telegram"])}})
 
