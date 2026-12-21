@@ -5,6 +5,16 @@ on:
     branches: [main, develop]
 
 jobs:
+  patches:
+    # The vendored OpenResty patches must stay byte-identical to upstream at
+    # the pinned commit, complete, and in upstream order (openresty/README.md).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Vendored OpenResty patches match upstream
+        run: bash openresty/verify-upstream.sh
+
   build:
     runs-on: ubuntu-24.04-arm
     steps:
@@ -22,15 +32,8 @@ jobs:
           tags: pricing-proxy:pr
           platforms: linux/arm64
 
-      - name: Smoke test
-        run: |
-          set -euo pipefail
-          docker run -d --name proxy -p 8080:8080 -e COINGECKO_API_KEY=dummy pricing-proxy:pr
-          # Give it a moment to bind
-          for i in $(seq 1 10); do
-            if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-          curl -fsS http://127.0.0.1:8080/health
-          docker logs proxy
-          docker rm -f proxy
+      - name: Image checks (version marker, patch list, openresty -t, price_pairs_test.lua)
+        run: bash test/image-checks.sh pricing-proxy:pr
+
+      - name: Smoke test against a mock upstream (proxy.lua and monitor.lua)
+        run: bash test/smoke.sh pricing-proxy:pr
